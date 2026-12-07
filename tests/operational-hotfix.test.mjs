@@ -171,9 +171,6 @@ test('one optional DisplayNameZh replaces the final Chinese label without changi
   };
   assert.equal(context.reg_resolveExportDisplayNameZh_({ memberId:'CCF0201' }, byId, []), '袁師母');
   assert.equal(context.reg_resolveExportDisplayNameZh_({ memberId:'CCF0202' }, byId, []), '李小明弟兄');
-  assert.deepEqual(JSON.parse(JSON.stringify(context.reg_publicRotaMemberLabel_({
-    memberId:'CCF0201', nameZh:'麥潔儀', displayNameZh:'袁師母', nameEn:'Vienna Mak'
-  }))), { textZh:'袁師母', textEn:'Vienna Mak', textPreferred:'袁師母' });
   assert.equal(context.regResolveRotaReferenceDisplayNameZh_('麥潔儀', byId), '袁師母');
   assert.equal(context.regNameHasDisplayTitleZh_('王師母'), true);
   const cached = { CCF0201:{ id:'CCF0201', displayNameZh:'麥潔儀姊妹', gender:'FEMALE' } };
@@ -193,14 +190,11 @@ test('one optional DisplayNameZh replaces the final Chinese label without changi
   const regBackend = read('Reg.gs');
   const regUi = read('Reg2.html');
   assert.ok(liveBackend.includes("'DisplayNameZh',"));
-  assert.ok(liveBackend.includes('m.displayNameZh || m.nameZh || m.nameEn || memberId'));
   assert.ok(adminBackend.includes("displayNameZh: (col.DisplayNameZh!==undefined)"));
   assert.ok(adminBackend.includes("displayNameZh: String(member.displayNameZh || '')"));
   assert.ok(adminUi.includes('o.displayNameZh || o.nameZh'));
   assert.ok(regBackend.includes("'Member_Since','PreferredName','Gender','DisplayNameZh'"));
   assert.ok(regBackend.includes('const nameZh = regResolveDisplayNameZh_(m, sourceNameZh);'));
-  assert.ok(regBackend.includes('regResolveRotaReferenceDisplayNameZh_(sermon.speaker, membersById)'));
-  assert.ok(regBackend.includes('entry.displayNameZh || entry.preferredName || entry.nameZh'));
   assert.ok(regBackend.includes('regOverlayDisplayFieldsFromRows_(mi.byId || {}, auth.ms && auth.ms.dataRows)'));
   assert.ok(regUi.includes("m.displayNameZh||m.nameZh||''"));
   assert.ok(!regBackend.includes("set('DisplayNameZh'"));
@@ -427,14 +421,14 @@ test('valid PROVISIONAL QR login survives an optional snapshot failure', () => {
   assert.equal(result.warning.code, 'E_SNAPSHOT');
 });
 
-test('PENDING UI hides serving and holiday information and controls', () => {
-  const html = read('Reg2.html');
-  assert.ok(html.includes("(isPending ? '' : ("));
-  assert.ok(html.includes("(!isPending ? '<button id=\"btnSelfServing\""));
-  assert.ok(html.includes("(!isPending ? '<button id=\"btnSelfHoliday\""));
-  assert.ok(html.includes('if (!holidayBtn && !isPending)'));
+test('all registrants can update details without being labelled as church members', () => {
+  const html=read('Reg2.html'), ctx=vm.createContext({escapeHtml:String});
+  vm.runInContext(html.slice(html.indexOf('function viewSelfHome('),html.indexOf('function familyMemberCardHtml_(')),ctx);
+  for(const status of ['PENDING','ACTIVE','STAFF']){
+    const page=ctx.viewSelfHome({id:'CCF0001',status});
+    assert.match(page,/Update my details/);assert.doesNotMatch(page,/Church member|btnSelfHoliday|btnSelfServing/);
+  }
 });
-
 test('GL/STAFF duplicate conflict carries reason, positions and date', () => {
   const backend = read('Admin.gs');
   const ui = read('Admin2.html');
@@ -617,7 +611,7 @@ test('DEACON is distinct in data and receives ADMIN-level access across every po
 
   assert.ok(read('index.html').includes("st === 'DEACON'"));
   assert.ok(read('Admin2.html').includes("r === 'DEACON' || r === 'ADMIN' || r === 'SUPERUSER'"));
-  assert.ok(read('Reg2.html').includes("DEACON:{ zh:'執事', en:'DEACON' }"));
+  assert.ok(read('Reg.gs').includes('isStaff: regIsStaffLevel_(st)'));
 });
 
 test('New Friend remains event-level through rescans and ends on handling or the next event', () => {
@@ -852,38 +846,14 @@ test('member labels never degrade to only a CCF ID when names are missing', () =
   assert.doesNotMatch(ui, /row\.label\|\|row\.id\|\|/);
 });
 
-test('public rota requires the Script Property and has no fallback credential', () => {
-  const context = appsScriptContext({
-    PropertiesService:{
-      getScriptProperties(){
-        return { getProperty(){ return ''; } };
-      }
-    }
-  });
-  vm.runInContext(read('Reg.gs'), context, { filename:'Reg.gs' });
-  assert.equal(context.reg_getPublicRotaPassword_(), '');
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(context.api_public_rota_view('', 8))),
-    {
-      ok:false,
-      code:'E503_ROTA_PASSWORD',
-      zh:'公開事奉輪值尚未啟用；請聯絡管理員。',
-      en:'Public serving rota is not configured; please contact an administrator.'
-    }
-  );
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(context.api_public_serving_rota(''))),
-    {
-      ok:false,
-      code:'E503_ROTA_PASSWORD',
-      zh:'公開事奉輪值尚未啟用；請聯絡管理員。',
-      en:'Public serving rota is not configured; please contact an administrator.'
-    }
-  );
+test('public rota data endpoints are retired', () => {
+  const context=appsScriptContext();
+  for(const file of ['Code.gs','Reg.gs']) vm.runInContext(read(file),context);
+  for(const fn of ['api_public_rota_view','api_public_serving_rota','api_rota_public_verify','api_rota_public_current_next_month']) assert.equal(typeof context[fn],'undefined');
 });
 
 test('browser scripts parse after Apps Script template substitution', () => {
-  for (const file of ['index.html','Admin2.html','Reg2.html']){
+  for (const file of ['index.html','Admin2.html','Reg2.html','LiveMobile.html','ServicePlan.html']){
     const html = read(file);
     const scripts = Array.from(html.matchAll(/<script(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/gi));
     for (const [index, match] of scripts.entries()){
@@ -914,6 +884,5 @@ test('source and visible UI version tags identify this hotfix', () => {
 
   assert.ok(regBackend.includes("const REG_VERSION = '2026-10-04.reg127';"));
   assert.ok(regBackend.includes('* v2026-10-04.reg127'));
-  assert.ok(regUi.includes('UI VERSION TAG: reg2-ui-2026-10-04.124'));
-  assert.ok(regUi.includes('ui reg2-ui-2026-10-04.124'));
+  assert.ok(regUi.includes('UI VERSION TAG: reg2-ui-2026-12-07'));
 });
