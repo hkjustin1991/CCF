@@ -58,7 +58,6 @@ const REG_BIBLE_CACHE_PREFIX = 'reg_bible_v1_';
 const REG_BIBLE_CACHE_TTL = 6 * 60 * 60;
 const REG_ADMIN_HANDOFF_CACHE_PREFIX = 'reg_admin_handoff_';
 const REG_ADMIN_HANDOFF_TTL_SECONDS = 10 * 60;
-const ROTA_PUBLIC_VERSION = '2026-06-13.rota102';
 
 
 /******** Entry ********/
@@ -71,354 +70,12 @@ function doGetReg_(e){
   t.EXTERNAL_SCANNER_ORIGIN = scannerCfg.origin;
   t.EXTERNAL_SCANNER_TIMEOUT_MS = scannerCfg.timeoutMs;
   return t.evaluate()
-    .setTitle('CCF會員登記及自助服務平台 / CCF registration and self service portal')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-}
-
-function doGetRotaPublic_(e){
-  const t = HtmlService.createTemplateFromFile('RotaPublic');
-  t.ROTA_PUBLIC_VERSION = ROTA_PUBLIC_VERSION;
-  return t.evaluate()
-    .setTitle('CCF Serving Rota')
+    .addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover')
+    .setTitle('普恩基督教會 · Registration')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
 function api_reg_ping_public(){ return { ok:true, regVersion: REG_VERSION }; }
-
-function reg_getPublicRotaPassword_(){
-  try{
-    const p = PropertiesService.getScriptProperties();
-    const configured = String((p && p.getProperty('ROTA_PUBLIC_PASSWORD')) || '').trim();
-    if (configured) return configured;
-  }catch(e){}
-  return '';
-}
-
-function reg_publicRotaNotConfigured_(){
-  return {
-    ok:false,
-    code:'E503_ROTA_PASSWORD',
-    zh:'公開事奉輪值尚未啟用；請聯絡管理員。',
-    en:'Public serving rota is not configured; please contact an administrator.'
-  };
-}
-
-function reg_publicRotaTokenType_(raw){
-  const v = String(raw || '').trim().toUpperCase();
-  if (!v) return 'EMPTY';
-  if (v === 'N/A' || v === 'NA') return 'NA';
-  if (v === 'CLOSED') return 'CLOSED';
-  if (v === 'VACANT') return 'VACANT';
-  return 'VALUE';
-}
-
-function reg_publicRotaMemberLabel_(entry){
-  const e = entry || {};
-  const memberId = String(e.memberId || '').trim().toUpperCase();
-  if (memberId){
-    const zh = String(e.displayNameZh || e.nameZh || '').trim();
-    const en = String(e.nameEn || '').trim();
-    const preferred = String(e.preferredName || '').trim();
-    return {
-      textZh: zh || preferred || en || memberId,
-      textEn: en || preferred || zh || memberId,
-      textPreferred: preferred || zh || en || memberId
-    };
-  }
-  const raw = String(e.rawValue || '').trim();
-  return { textZh: raw || '', textEn: raw || '', textPreferred: raw || '' };
-}
-
-function reg_publicRotaPassageEn_(rawOrCanonical){
-  const src = String(rawOrCanonical || '').trim();
-  if (!src) return '';
-  try{
-    const parsed = bible_parseReference_(src);
-    if (!parsed || !parsed.ok || parsed.status !== 'OK' || !Array.isArray(parsed.segments) || !parsed.segments.length){
-      return src;
-    }
-    return parsed.segments.map(function(seg){
-      const book = String(seg.bookEn || seg.bookZh || '').trim();
-      const chapter = Number(seg.chapter || 0);
-      const v1 = Number(seg.verseStart || 0);
-      const v2 = Number(seg.verseEnd || 0);
-      if (!(chapter > 0 && v1 > 0 && v2 > 0)) return book || src;
-      return book + ' ' + chapter + ':' + v1 + '-' + v2;
-    }).join(', ');
-  }catch(e){
-    return src;
-  }
-}
-
-function reg_publicRotaNextWeeksEvents_(fromYmd, weeks){
-  const base = admin_parseYmd_(String(fromYmd || '').trim()) || admin_parseYmd_(admin_todayUkYmd_()) || new Date();
-  let start = new Date(base.getTime());
-  if (!admin_isSunday_(start)) start = admin_nextSunday_(start);
-  const totalWeeks = (Number(weeks) === 12) ? 12 : 8;
-  const out = [];
-  for (let i=0; i<totalWeeks; i++){
-    const d = new Date(start.getTime());
-    d.setUTCDate(d.getUTCDate() + (i * 7));
-    out.push({ eventKey:'SundayService_' + admin_fmtYmd_(d), dateYmd: admin_fmtYmd_(d) });
-  }
-  return out;
-}
-
-function api_public_rota_view(password, weeks){
-  try{
-    const inputPass = String(password || '').trim();
-    const expected = reg_getPublicRotaPassword_();
-    if (!expected) return reg_publicRotaNotConfigured_();
-    if (!inputPass || inputPass !== expected){
-      return { ok:false, code:'E401', zh:'密碼不正確', en:'Invalid password.' };
-    }
-
-    const from = admin_todayUkYmd_();
-    const weekCount = (Number(weeks) === 12) ? 12 : 8;
-    const events = reg_publicRotaNextWeeksEvents_(from, weekCount);
-    const matrix = admin_getServingPlanMatrix_(events);
-    const membersIndex = admin_getMembersIndex_() || {};
-    const membersById = membersIndex.byId || {};
-    const eventKeys = (matrix.events || []).map(function(ev){ return String(ev.eventKey || '').trim(); }).filter(Boolean);
-    const sermonMap = admin_getSermonInfoForMonth_(eventKeys);
-
-    const positionsOrder = (typeof ADMIN_SERVING_POSITIONS !== 'undefined' && Array.isArray(ADMIN_SERVING_POSITIONS))
-      ? ADMIN_SERVING_POSITIONS.slice()
-      : [];
-    const positionsMetaMap = {};
-    (matrix.positions || []).forEach(function(p){
-      const key = String((p && p.position) || '').trim();
-      if (!key) return;
-      positionsMetaMap[key] = p;
-    });
-    positionsOrder.forEach(function(pos){
-      if (!positionsMetaMap[pos]){
-        positionsMetaMap[pos] = {
-          key: pos,
-          position: pos,
-          group: (typeof ADMIN_SERVING_POSITION_GROUP === 'object' && ADMIN_SERVING_POSITION_GROUP) ? (ADMIN_SERVING_POSITION_GROUP[pos] || '') : ''
-        };
-      }
-    });
-
-    const rows = (matrix.events || []).map(function(ev){
-      const eventKey = String((ev && ev.eventKey) || '').trim();
-      const sermon = sermonMap[eventKey] || admin_sermonBlankFromEventKey_(eventKey);
-      const rowPositions = {};
-      const rowPositionMeta = {};
-
-      positionsOrder.forEach(function(pos){
-        const entries = ((((matrix.cells || {})[eventKey] || {})[pos]) || []);
-        const maxSlots = Math.max(1, Number((typeof ADMIN_SERVING_POSITION_MAX === 'object' && ADMIN_SERVING_POSITION_MAX) ? (ADMIN_SERVING_POSITION_MAX[pos] || 1) : 1));
-        const displayItems = [];
-        let hasClosed = false;
-
-        entries.forEach(function(entry){
-          const raw = String((entry && entry.rawValue) || '').trim();
-          const tokenType = reg_publicRotaTokenType_(raw);
-          if (tokenType === 'CLOSED'){
-            hasClosed = true;
-            return;
-          }
-          if (tokenType === 'NA'){
-            displayItems.push({ textZh:'-', textEn:'-', textPreferred:'-', isVacancy:false });
-            return;
-          }
-          if (tokenType === 'VACANT' || tokenType === 'EMPTY'){
-            displayItems.push({ textZh:'空缺', textEn:'Vacant', textPreferred:'Vacant', isVacancy:true });
-            return;
-          }
-          const label = reg_publicRotaMemberLabel_(entry);
-          if (!label || (!label.textZh && !label.textEn && !label.textPreferred)){
-            displayItems.push({ textZh:'空缺', textEn:'Vacant', textPreferred:'Vacant', isVacancy:true });
-            return;
-          }
-          displayItems.push({
-            textZh:label.textZh || '-',
-            textEn:label.textEn || '-',
-            textPreferred:label.textPreferred || '-',
-            isVacancy:false
-          });
-        });
-
-        if (!hasClosed){
-          const inferredVacancy = Math.max(0, maxSlots - entries.length);
-          for (let i=0;i<inferredVacancy;i++) displayItems.push({ textZh:'空缺', textEn:'Vacant', textPreferred:'Vacant', isVacancy:true });
-        }
-
-        if (hasClosed){
-          rowPositions[pos] = [{ textZh:'-', textEn:'-', textPreferred:'-', isVacancy:false }];
-          rowPositionMeta[pos] = { isClosed:true };
-          return;
-        }
-
-        if (!displayItems.length){
-          rowPositions[pos] = [{ textZh:'-', textEn:'-', textPreferred:'-', isVacancy:false }];
-          rowPositionMeta[pos] = { isClosed:false };
-          return;
-        }
-
-        const allDash = displayItems.every(function(it){
-          return String((it && it.textZh) || '').trim() === '-' && String((it && it.textEn) || '').trim() === '-';
-        });
-        if (allDash){
-          rowPositions[pos] = [{ textZh:'-', textEn:'-', textPreferred:'-', isVacancy:false }];
-          rowPositionMeta[pos] = { isClosed:false };
-          return;
-        }
-        rowPositions[pos] = displayItems;
-        rowPositionMeta[pos] = { isClosed:false };
-      });
-
-      const sermonPassage = (String(sermon.sermonPassageStatus || '').trim() === 'OK')
-        ? String(sermon.sermonPassageCanonical || '').trim()
-        : String(sermon.sermonPassageRaw || '').trim();
-      const responsePassage = (String(sermon.responsePassageStatus || '').trim() === 'OK')
-        ? String(sermon.responsePassageCanonical || '').trim()
-        : String(sermon.responsePassageRaw || '').trim();
-
-      const sermonPassageZh = sermonPassage || '-';
-      const responsePassageZh = responsePassage || '-';
-      return {
-        eventKey: eventKey,
-        dateYmd: String(ev.dateYmd || '').trim(),
-        sermonTitle: String(sermon.sermonTitle || '').trim() || '-',
-        speaker: regResolveRotaReferenceDisplayNameZh_(sermon.speaker, membersById) || '-',
-        sermonPassageZh: sermonPassageZh,
-        sermonPassageEn: reg_publicRotaPassageEn_(sermonPassageZh) || sermonPassageZh,
-        responsePassageZh: responsePassageZh,
-        responsePassageEn: reg_publicRotaPassageEn_(responsePassageZh) || responsePassageZh,
-        positions: rowPositions,
-        positionMeta: rowPositionMeta
-      };
-    });
-
-    const positions = positionsOrder.map(function(pos){
-      const labelObj = (typeof ADMIN_SERVING_POSITION_LABELS === 'object' && ADMIN_SERVING_POSITION_LABELS) ? (ADMIN_SERVING_POSITION_LABELS[pos] || null) : null;
-      return {
-        key: pos,
-        labelZh: labelObj ? String(labelObj.zh || '').trim() : pos,
-        labelEn: labelObj ? String(labelObj.en || '').trim() : pos,
-        group: (positionsMetaMap[pos] && positionsMetaMap[pos].group) ? positionsMetaMap[pos].group : ''
-      };
-    });
-
-    return {
-      ok:true,
-      version: ROTA_PUBLIC_VERSION,
-      weeks: weekCount,
-      generatedAt: admin_nowIso_(),
-      generatedAtDisplay: reg_clientSafeDateTime_(new Date()),
-      positions: positions,
-      rows: rows
-    };
-  }catch(e){
-    return regErr_('E_LIVE_ATTENDANCE','直播出席資料載入失敗。','Live attendance data load failed.', e);
-  }
-}
-
-function api_public_serving_rota(password){
-  try{
-    const provided = String(password || '');
-    const expected = reg_getPublicRotaPassword_();
-    if (!expected) return reg_publicRotaNotConfigured_();
-    if (!provided || provided !== expected){
-      return { ok:false, code:'E401', zh:'認證失敗', en:'Authentication failed.' };
-    }
-
-    const todayYmd = admin_todayUkYmd_();
-    const today = admin_parseYmd_(todayYmd) || new Date();
-    const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-    const endExclusive = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 2, 1));
-    let startSunday = new Date(monthStart.getTime());
-    if (!admin_isSunday_(startSunday)) startSunday = admin_nextSunday_(startSunday);
-
-    const events = [];
-    for (let d = new Date(startSunday.getTime()); d.getTime() < endExclusive.getTime(); d.setUTCDate(d.getUTCDate() + 7)){
-      if (!admin_isSunday_(d)) continue;
-      const ymd = admin_fmtYmd_(d);
-      events.push({ eventKey:'SundayService_' + ymd, dateYmd: ymd });
-    }
-
-    const matrix = admin_getServingPlanMatrix_(events);
-    const positions = Array.isArray(matrix.positions) ? matrix.positions : [];
-    const cells = matrix.cells || {};
-
-    function monthForEvent_(eventObj){
-      return admin_fmtYm_(admin_parseYmd_(eventObj.dateYmd) || monthStart);
-    }
-    function normalizeCell_(entry){
-      const raw = String((entry && entry.rawValue) || '').trim();
-      const upper = raw.toUpperCase();
-      if (!raw || upper === 'VACANT' || upper === 'VACANCY'){
-        return { text:'', isVacancy:true };
-      }
-      if (admin_isServingNaValue_(raw) || admin_isServingClosedValue_(raw)){
-        return { text:'-', isVacancy:false };
-      }
-      const display = String((entry && (entry.displayNameZh || entry.preferredName || entry.nameZh || entry.nameEn || entry.memberId)) || '').trim();
-      return display ? { text:display, isVacancy:false } : { text:'', isVacancy:true };
-    }
-
-    const monthsMap = {};
-    const monthOrder = [];
-    events.forEach(function(ev){
-      const ym = monthForEvent_(ev);
-      if (!monthsMap[ym]){
-        monthsMap[ym] = { month:ym, events:[], groupsMap:{} };
-        monthOrder.push(ym);
-      }
-      monthsMap[ym].events.push({ eventKey:ev.eventKey, dateYmd:ev.dateYmd });
-    });
-
-    positions.forEach(function(pos){
-      const groupKey = admin_normalizeServingGroup_(pos.group || '') || 'other';
-      monthOrder.forEach(function(ym){
-        const bucket = monthsMap[ym];
-        if (!bucket.groupsMap[groupKey]){
-          bucket.groupsMap[groupKey] = {
-            group: groupKey,
-            groupZh: getServingGroupLabelZh_(groupKey),
-            groupEn: getServingGroupLabelEn_(groupKey),
-            positions:[]
-          };
-        }
-        const byEvent = {};
-        bucket.events.forEach(function(ev){
-          const list = (((cells[ev.eventKey] || {})[pos.key]) || []).map(normalizeCell_);
-          const maxSlots = Math.max(1, Number(ADMIN_SERVING_POSITION_MAX[pos.position] || 1));
-          while (list.length < maxSlots){
-            list.push({ text:'', isVacancy:true });
-          }
-          byEvent[ev.eventKey] = list.slice(0, maxSlots);
-        });
-        bucket.groupsMap[groupKey].positions.push({
-          position: pos.position,
-          positionZh: admin_servingPositionZh_(pos.position || ''),
-          slotsByEvent: byEvent
-        });
-      });
-    });
-
-    const groupOrder = ['worship','media','support','logistic','finance','other'];
-    const months = monthOrder.map(function(ym){
-      const b = monthsMap[ym];
-      const groups = Object.keys(b.groupsMap).sort(function(a,b2){
-        return groupOrder.indexOf(a) - groupOrder.indexOf(b2);
-      }).map(function(g){
-        const x = b.groupsMap[g];
-        x.positions.sort(function(a,b2){ return String(a.position||'').localeCompare(String(b2.position||'')); });
-        return x;
-      });
-      return { month:b.month, events:b.events, groups:groups };
-    });
-
-    return { ok:true, months:months };
-  }catch(e){
-    return regErr_('E500','系統錯誤（E500）。','System error (E500).', e);
-  }
-}
-
 
 function api_reg_log_scanner_e420_public(payload){
   try{
@@ -2893,6 +2550,11 @@ function reg_worship_song_save_with_auth_(auth, payload, actionSource){
 function reg_saveWorshipSongUnlocked_(auth, payload, actionSource){
   const base = reg_buildWorshipPagePayload_(auth, false);
   if (!base.ok) return { ok:false, code:'E_WORSHIP_PERMISSION', zh:'你沒有權限修改敬拜資料', en:'No permission to edit worship data.' };
+  return reg_writeWorshipSongUnlocked_(auth.parsed.id, payload, actionSource);
+}
+
+// Called only after the caller checks permission and takes the script lock.
+function reg_writeWorshipSongUnlocked_(actorId, payload, actionSource){
   const ev = String((payload && payload.eventKey) || '').trim();
   const section = String((payload && payload.songSection) || '').trim().toUpperCase();
   if (!admin_isSundayServiceKey_(ev) || REG_WORSHIP_SECTIONS.indexOf(section) < 0) return { ok:false, code:'E_WORSHIP_SAVE', zh:'資料格式錯誤', en:'Invalid worship save payload.' };
@@ -2901,7 +2563,7 @@ function reg_saveWorshipSongUnlocked_(auth, payload, actionSource){
   const last = sh.getLastRow();
   const now = new Date();
   const nowStamp = Utilities.formatDate(now, 'Europe/London', 'yyyy-MM-dd HH:mm:ss');
-  const actor = String((auth && auth.parsed && auth.parsed.id) || '').toUpperCase();
+  const actor = String(actorId || '').toUpperCase();
   let targetRow = 0;
   let old = { songTitle:'', songKey:'', capo:'', versionNote:'', linkUrl:'', linkTitle:'' };
   if (last >= 2){

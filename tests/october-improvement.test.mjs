@@ -29,11 +29,13 @@ test('existing Checkins layouts are accepted without renaming headers or adding 
   assert.doesNotThrow(()=>c.ensureCheckinsSheetColumns_(established));
   assert.throws(()=>c.ensureCheckinsSheetColumns_({getLastColumn:()=>13}),/E_SCHEMA_APPROVAL/);
 });
-test('established portals keep direct Apps Script calls while future mobile auto-selection remains configurable',()=>{
-  for(const file of ['index.html','Admin2.html','Reg2.html','Vote.html','VoteReview.html'])assert.doesNotMatch(read(file),/\.api_rpc\(/,file+' must not use the generic RPC wrapper');
-  assert.match(read('Pgcc.gs'),/PGCC_AUTO_MOBILE/);
-  assert.match(read('PgccEntry.html'),/entry\.autoMobile/);
-  assert.match(read('PgccUi.html'),/普恩基督教會/);
+test('Live and Registration are the entry points on phones and desktops',()=>{
+  const c=context();
+  c.renderPgccMobile_=()=>'live'; c.renderLivePortal_=()=>'classic';
+  c.doGetReg_=()=>({setTitle:()=>'reg'}); c.renderPgccServicePlan_=()=>'service';
+  for(const [mode,view] of Object.entries({'':'live',admin:'live',classic:'classic',reg:'reg',rota:'reg',vote:'reg','vote-review':'reg','live-mobile':'live','service-plan':'service'}))
+    assert.equal(c.doGet({parameter:{mode}}),view);
+  assert.match(read('LiveMobile.html'),/新朋友登記 \/ Register/);
 });
 test('classic portal does not bootstrap the large logo, but loads PGCC branding after it is usable',()=>{
   const c=context();c.getLiveWebAppUrl_=()=> 'https://example.test/exec';
@@ -117,13 +119,17 @@ test('schema guards reject missing or mismatched structures without writing',()=
 test('stale service plan revision and viewer edits are rejected before any write',()=>{
   const c=context();c.pgccPlanAuth_=()=>({ok:true,actor:{id:'CCF0001',role:'VIEWER'}});c.pgccPlanData_=()=>({revision:'r1',canSermon:false,canSongs:false});
   assert.equal(c.api_service_plan_save('t','SundayService_2026-10-04','old','sermon',{},'plan').code,'E409');
-  for(const section of ['sermon','song','rota'])assert.equal(c.api_service_plan_save('t','SundayService_2026-10-04','r1',section,{},'plan').code,'E403');
+  assert.equal(c.api_service_plan_save('t','SundayService_2026-10-04','r1','rota',{},'plan').code,'E416');
+  for(const section of ['sermon','song'])assert.equal(c.api_service_plan_save('t','SundayService_2026-10-04','r1',section,{},'plan').code,'E403');
 });
-test('service plan exposes only assigned names to viewers and enforces GL group scope',()=>{
-  const c=context();c.admin_getSermonRecordByEventKey_=()=>({});c.pgccReadWorshipMap_=()=>({});c.admin_getServingValuesForEvent_=()=>({Media_AV:'CCF0002'});
-  c.admin_getMembersIndex_=()=>({byId:{CCF0001:{nameZh:'GL',servingGroups:['MEDIA']},CCF0002:{nameZh:'Assigned'},CCF0003:{nameZh:'Unassigned'}}});
-  const v=c.pgccPlanData_({id:'CCF0001',role:'VIEWER'},'SundayService_2026-10-04');assert.deepEqual(plain(v.members.map(m=>m.id)),['CCF0002']);assert.ok(v.positions.every(p=>!p.canEdit));
-  const gl=c.pgccPlanData_({id:'CCF0001',role:'GL',glGroups:['MEDIA']},'SundayService_2026-10-04');assert.ok(gl.positions.filter(p=>p.canEdit).every(p=>p.group==='media'));assert.equal(gl.canSermon,false);assert.equal(gl.canSongs,false);
+test('service information contains only sermon and songs, with one editing policy',()=>{
+  const c=context(); c.admin_getSermonRecordByEventKey_=()=>({speaker:'Test'}); c.pgccReadWorshipMap_=()=>({});
+  for(const role of ['ADMIN','DEACON','SUPERUSER','STAFF','GL','VIEWER']){
+    const data=c.pgccPlanData_({role},'SundayService_2026-12-13');
+    assert.equal(data.canSongs,['ADMIN','DEACON','SUPERUSER'].includes(role));
+    assert.equal(data.canSermon,data.canSongs); assert.equal(data.sermon.speaker,'Test');
+    assert.equal('members' in data,false);assert.equal('positions' in data,false);
+  }
 });
 test('existing worship import uses one lock when saving both rota and songs',()=>{
   const c=context(),saved=[];

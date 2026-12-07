@@ -39,9 +39,7 @@ function pgccRequireSheet_(ss, name, headers){
 function pgccUi_(){ return HtmlService.createHtmlOutputFromFile('PgccUi').getContent(); }
 function pgccLogo_(){ return HtmlService.createHtmlOutputFromFile('PgccLogo').getContent().split('<!--')[0].trim(); }
 function pgccConfig_(includeLogo){
-  let auto = false;
-  try{ auto = PropertiesService.getScriptProperties().getProperty('PGCC_AUTO_MOBILE') === 'true'; }catch(e){}
-  const config = { url:getLiveWebAppUrl_(), autoMobile:auto, version:APP_VERSION };
+  const config = { url:getLiveWebAppUrl_(), version:APP_VERSION };
   // The logo is a large data URI.  Keep it out of classic portal bootstrap data
   // so that login and check-in can render first on slower mobile connections.
   if (includeLogo) config.logo = pgccLogo_();
@@ -54,11 +52,6 @@ function renderPgccMobile_(resume){
   const t = HtmlService.createTemplateFromFile('LiveMobile');
   t.BOOT = safeInlineJson_({ config:pgccConfig_(true), resume:resume || null, scanner:getExternalScannerConfig_() });
   return t.evaluate().setTitle('普恩基督教會 · Live').addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover').setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-}
-function renderPgccEntry_(classic){
-  const t=HtmlService.createTemplateFromFile('PgccEntry');
-  t.ENTRY=safeInlineJson_({autoMobile:pgccConfig_(false).autoMobile,classic:classic,mobile:renderPgccMobile_(null).getContent()});
-  return t.evaluate().setTitle('普恩基督教會 · Preston Grace').addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover').setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 function api_mobile_scanner(token, flow, eventKey){
   if (flow !== 'login' && flow !== 'checkin') return {ok:false, code:'E416'};
@@ -121,7 +114,9 @@ function api_pgcc_open_plan(token,kind){
   }else if(kind==='live' || kind==='live-edit'){
     const s=requireSession_(token);if(!s.ok)return s;
     actor={id:s.sess.staff.id,role:'VIEWER'};
-    if(kind==='live-edit'){
+    if(kind==='live-edit' && s.sess.staff.isSuper && s.sess.staff.status==='SUPERUSER'){
+      actor.role='SUPERUSER';
+    }else if(kind==='live-edit'){
       const m=admin_getMembersIndex_().byId[actor.id];
       if(!m || ['STAFF','DEACON','ADMIN'].indexOf(admin_normStatus_(m.status))<0 || (m.roleExpires && admin_safeToDate_(m.roleExpires) && admin_safeToDate_(m.roleExpires).getTime()<Date.now()))return {ok:false,code:'E403'};
       actor={id:m.id,role:admin_normStatus_(m.status),glGroups:m.servingGLGroups||[]};
@@ -135,10 +130,10 @@ function api_pgcc_open_plan(token,kind){
 function renderPgccServicePlan_(e){
   const t=HtmlService.createTemplateFromFile('ServicePlan');
   t.BOOT=safeInlineJson_({config:pgccConfig_(true),session:pgccTakeTicket_(e,'service-plan')});
-  return t.evaluate().setTitle('普恩基督教會 · Service planning').addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover');
+  return t.evaluate().setTitle('普恩基督教會 · Service information').addMetaTag('viewport','width=device-width, initial-scale=1, viewport-fit=cover');
 }
 
-// The planning page writes existing Sermon_Info, Worship_Planning and Serving fields only.
+// The planning page writes existing Sermon_Info, and Worship_Planning fields only.
 function pgccPlanAuth_(token, kind){
   if(kind==='plan'){
     const raw=CacheService.getScriptCache().get('pgcc_plan_'+String(token||''));
@@ -164,23 +159,15 @@ function pgccReadWorshipMap_(eventKey){
   });
   return out;
 }
-function pgccPlanData_(actor, ev){
-  const sermon = admin_getSermonRecordByEventKey_(ev);
-  const songMap = pgccReadWorshipMap_(ev);
-  const values = admin_getServingValuesForEvent_(ev);
-  const mi = admin_getMembersIndex_();
-  const role = String(actor.role || '');
-  const member = mi.byId[actor.id] || {};
-  const canSongs = role !== 'VIEWER' && (member.servingGroups || []).concat(member.servingGLGroups || []).some(function(g){return admin_normalizeServingGroup_(g) === 'worship';});
-  const positions = ADMIN_SERVING_POSITIONS.map(function(pos){
-    const group = admin_normalizeServingGroup_(ADMIN_SERVING_POSITION_GROUP[pos]);
-    return {position:pos,group:group,label:admin_servingPositionZh_(pos)+' / '+admin_servingPositionLabel_(pos),value:values[pos] || '',canEdit:role !== 'VIEWER' && admin_canEditServingGroup_(actor,group)};
-  });
-  const assigned={};positions.forEach(function(p){admin_extractMemberIdsFromServingValue_(p.value).forEach(function(id){assigned[id]=true;});});
-  const members = Object.keys(mi.byId).filter(function(id){return assigned[id] || positions.some(function(p){return p.canEdit;});}).map(function(id){const m=mi.byId[id];return {id:id,name:[m.displayNameZh || m.nameZh,m.nameEn].filter(Boolean).join(' / '),groups:(m.servingGroups || []).concat(m.servingGLGroups || [])};});
-  return {ok:true,eventKey:ev,sermon:sermon,songs:songMap,positions:positions,members:members,
-    canSermon:['STAFF','DEACON','ADMIN','SUPERUSER'].indexOf(role)>=0,canSongs:canSongs,
-    revision:pgccPlanRevision_({sermon:sermon,songs:songMap,values:values})};
+function pgccPlanData_(actor, eventKey){
+  const sermon = admin_getSermonRecordByEventKey_(eventKey);
+  const songs = pgccReadWorshipMap_(eventKey);
+  const canEdit = ['ADMIN', 'DEACON', 'SUPERUSER'].includes(actor.role);
+  return {
+    ok:true, eventKey:eventKey, sermon:sermon, songs:songs,
+    canSermon:canEdit, canSongs:canEdit,
+    revision:pgccPlanRevision_({sermon:sermon, songs:songs})
+  };
 }
 function api_service_plan(token, eventKey, kind){
   const s=pgccPlanAuth_(token,kind); if(!s.ok)return s;
@@ -205,15 +192,8 @@ function api_service_plan_save(token, eventKey, revision, section, payload, kind
       if(!current.canSongs)return {ok:false,code:'E403'};
       pgccRequireSheet_(reg_openSsForWorship_(),REG_WORSHIP_PLANNING_SHEET,['EventKey','SongSection','SongTitle','SongKey','Capo','VersionNote','LinkUrl','LinkTitle','LastUpdatedAt','LastUpdatedByCCFID']);
       pgccRequireSheet_(reg_openSsForWorship_(),REG_WORSHIP_AUDIT_SHEET,['Timestamp','ActorCCFID','EventKey','Area','FieldName','OldValue','NewValue','ActionSource','Context']);
-      const auth=regGetSelfMemberByIdForAdmin_(s.actor.id);if(!auth.ok)return auth;
-      const r=reg_saveWorshipSongUnlocked_(auth,Object.assign({},payload,{eventKey:eventKey}),'SERVICE_PLAN'); if(!r.ok)return r;
-    }else if(section==='rota'){
-      if(['GL','STAFF','DEACON','ADMIN','SUPERUSER'].indexOf(s.actor.role)<0)return {ok:false,code:'E403'};
-      const serving=pgccRequireSheet_(admin_openSs_(),ADMIN_SERVING_SHEET_NAME);
-      const map=admin_getServingMatrixHeaderMap_(serving);
-      if((payload.rows||[]).some(function(row){return !map[row.position];}))return {ok:false,code:'E_SCHEMA_APPROVAL',en:'The requested Serving column is missing.',zh:'所需的 Serving 欄位不存在。'};
-      const r=admin_saveServingEventUnlocked_(admin_newSession_(s.actor),eventKey,payload.rows,false,payload.group,payload.override || null);
-      if(!r.ok)return r;
+      const result = reg_writeWorshipSongUnlocked_(s.actor.id, Object.assign({},payload,{eventKey:eventKey}), 'SERVICE_PLAN');
+      if (!result.ok) return result;
     }else return {ok:false,code:'E416'};
     try{const cache=CacheService.getScriptCache();cache.remove('reg_live_sermon_'+eventKey);cache.remove('reg_live_worship_'+eventKey);cache.remove('liveNames_'+eventKey);}catch(e){}
     return api_service_plan(token,eventKey,kind);

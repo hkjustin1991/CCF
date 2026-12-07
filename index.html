@@ -255,7 +255,7 @@
     <footer class="footer">
       <div>© Cantonese Christian Fellowship</div>
       <div>如問題持續，請聯絡影音同工 / Contact Media team if issue persists</div>
-      <div><a href="https://script.google.com/macros/s/AKfycbyPKy5i6270_Sk06xCudLqNt74a8rSkmG8tLdWk4FPHx_54q21cexfihCJLcxIHkQkL/exec?mode=reg">按此進入自助服務平台 / Click here for self-service portal</a></div>
+      <div><a href="<?= WEB_APP_URL ?>?mode=reg">會眾登記 / Registration</a></div>
     </footer>
   </div>
 
@@ -348,7 +348,7 @@
       return !(App && App.token);
     }
 
-    var REG_PORTAL_URL = 'https://script.google.com/macros/s/AKfycbyPKy5i6270_Sk06xCudLqNt74a8rSkmG8tLdWk4FPHx_54q21cexfihCJLcxIHkQkL/exec?mode=reg';
+    var REG_PORTAL_URL = WEB_APP_URL + '?mode=reg';
 
 
     function navigateToRegPortal(){
